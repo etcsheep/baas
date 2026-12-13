@@ -1,0 +1,28 @@
+# Build outputs
+build/
+out/
+dist/
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+*.dll
+*.zip
+
+# Fetched third-party dependencies (auto-fetched by build.ps1)
+third_party/
+
+# Runtime logs
+*.log
+
+# Visual Studio / IDE files
+.vs/
+*.sln.docstates
+*.suo
+*.user
+*.userosscache
+
+# Python test caches
+__pycache__/
+*.pyc

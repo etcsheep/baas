@@ -1,0 +1,88 @@
+name: Build and Test
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-win64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build x64 version.dll
+        shell: pwsh
+        run: .\build.ps1 -Clean
+
+      - name: Verify PE exports and dependencies
+        shell: pwsh
+        run: |
+          $vswhere = 'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe'
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $dumpbin = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1 -ExpandProperty FullName
+          $dll = 'build\Release\version.dll'
+
+          $deps = (& $dumpbin /dependents $dll) -join "`n"
+          Write-Host $deps
+          foreach ($req in @('KERNEL32.dll', 'WS2_32.dll', 'bcrypt.dll')) {
+            if ($deps -notmatch [regex]::Escape($req)) {
+              throw "Missing expected dependency: $req"
+            }
+          }
+          if ($deps -match 'VCRUNTIME|MSVCP|ucrtbase') {
+            throw 'Unexpected dynamic CRT dependency found (expected static /MT link).'
+          }
+
+          $exports = (& $dumpbin /exports $dll) -join "`n"
+          Write-Host $exports
+          $expectedExports = @(
+            'GetFileVersionInfoA', 'GetFileVersionInfoByHandle',
+            'GetFileVersionInfoExA', 'GetFileVersionInfoExW',
+            'GetFileVersionInfoSizeA', 'GetFileVersionInfoSizeExA',
+            'GetFileVersionInfoSizeExW', 'GetFileVersionInfoSizeW',
+            'GetFileVersionInfoW', 'VerFindFileA', 'VerFindFileW',
+            'VerInstallFileA', 'VerInstallFileW',
+            'VerLanguageNameA', 'VerLanguageNameW',
+            'VerQueryValueA', 'VerQueryValueW'
+          )
+          foreach ($exp in $expectedExports) {
+            if ($exports -notmatch "\b$exp\b") {
+              throw "Missing expected export: $exp"
+            }
+          }
+
+      - name: Run live proxy, process guard, and WebSocket bridge tests
+        shell: pwsh
+        run: python tests/test_proxy_and_ws.py build\Release\version.dll
+
+      - name: Package release archive
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist\pkg | Out-Null
+          Copy-Item build\Release\version.dll dist\pkg\
+          Copy-Item build\Release\baas.ini dist\pkg\
+          Copy-Item README.md dist\pkg\
+          Copy-Item LICENSE dist\pkg\
+          Compress-Archive -Path dist\pkg\* -DestinationPath dist\ETCSheep-BaaS-win64.zip -Force
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ETCSheep-BaaS-win64
+          path: dist/ETCSheep-BaaS-win64.zip
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/ETCSheep-BaaS-win64.zip
+          generate_release_notes: true
